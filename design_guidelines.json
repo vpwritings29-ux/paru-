@@ -1,0 +1,157 @@
+{
+  "app_name": "Paru",
+  "personality": "7 Dark-First Utility structure with 6 Glass / Luxe surfaces",
+  "personality_one_liner": "A cinematic, futuristic control layer—obsidian surfaces, layered glass overlays, and a single piercing electric jade accent, optimized for a sleek and intelligent AI interaction.",
+  "color": {
+    "surface": "#050506",
+    "onSurface": "#FFFFFF",
+    "surfaceSecondary": "#121214",
+    "onSurfaceSecondary": "#A1A1AA",
+    "surfaceTertiary": "#1A1A1E",
+    "onSurfaceTertiary": "#8A8A93",
+    "surfaceInverse": "#FFFFFF",
+    "onSurfaceInverse": "#050506",
+    "brand": "#00FFA3",
+    "brandPrimary": "#00FFA3",
+    "onBrandPrimary": "#000000",
+    "brandSecondary": "#004D31",
+    "onBrandSecondary": "#00FFA3",
+    "brandTertiary": "#00291A",
+    "onBrandTertiary": "#00FFA3",
+    "success": "#28A745",
+    "onSuccess": "#FFFFFF",
+    "warning": "#FFB000",
+    "onWarning": "#000000",
+    "error": "#FF453A",
+    "onError": "#FFFFFF",
+    "info": "#A1A1AA",
+    "onInfo": "#050506",
+    "border": "#27272A",
+    "borderStrong": "#3F3F46",
+    "divider": "#18181B"
+  },
+  "typography": {
+    "displayFontFamily": "Space Grotesk",
+    "textFontFamily": "Satoshi",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous paddings for glass elements, tight utilitarian spacing for text blocks.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "0",
+  "navigation": "drawer",
+  "icon_set": "Phosphor",
+  "glassmorphism": {
+    "enabled": "true",
+    "do's": [
+      "Apply frosted glass to the bottom input dock and top floating header.",
+      "Use translucent tinted base (≥80% surface) underneath text content on glass.",
+      "Apply glass effect on main feature cards like Auth inputs."
+    ],
+    "dont's": [
+      "Do not blur dense form fields or settings body lists.",
+      "Do not skip the gradient scrim on the background image."
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Auth",
+      "purpose": "Secure gateway to the AI assistant.",
+      "states": {
+        "loading": "Subtle center glow or pulse.",
+        "empty": "N/A",
+        "error": "Thin red border around inputs with muted red text."
+      },
+      "layout": "Full-bleed background image (`auth_bg`) overlaid with a gradient scrim. Center: Floating glass container for inputs with a 0.5pt `border`. The `paru_logo` sits at the top. The 'Sign In' button is an elevated pill with a subtle `brandTertiary` glow."
+    },
+    {
+      "name": "Chat HUD",
+      "purpose": "Primary interaction layer (Voice & Text) with Paru.",
+      "states": {
+        "loading": "Skeleton lines for text generation. Glowing pulse for Voice Listening.",
+        "empty": "Centered Paru logo with 'How can I help?' typed text effect.",
+        "error": "Small inline chip under the failed bubble: 'Connection dropped. Tap to retry.'"
+      },
+      "layout": "Background is `chat_bg` overlaid with a 90% opacity gradient scrim so it looks like a faint light leak. Top: Floating glass header with Drawer icon. Middle: Scrollable chat area. AI bubbles are left-aligned glass panes (surfaceSecondary) with 0.5pt borders. User bubbles are transparent with `borderStrong`. Bottom: Pinned glass dock containing the text input and glowing mic button. Above the dock sits an absolute positioned status pill ('SYSTEM ONLINE' / 'LISTENING' / 'THINKING')."
+    },
+    {
+      "name": "Memory Vault",
+      "purpose": "Review and manage learned user contexts.",
+      "states": {
+        "loading": "Pulsing skeleton grid.",
+        "empty": "Subtle abstract icon with 'No memories formed yet.'",
+        "error": "Retry glass chip."
+      },
+      "layout": "Grid of glass cards. High information density. Each card shows a context snippet in `Satoshi` and timestamp in `Space Grotesk`. Swipe-to-delete reveals a subtle `error` background."
+    },
+    {
+      "name": "Settings",
+      "purpose": "Language, voice, and system preferences.",
+      "states": {
+        "loading": "Spinner.",
+        "empty": "N/A",
+        "error": "Inline red text."
+      },
+      "layout": "Standard list layout but tech-styled. Solid `surfaceSecondary` rows (no glass here to maintain performance). Segmented control for Language selection (Auto, EN, HI, TE)."
+    }
+  ],
+  "images": {
+    "auth_bg": {
+      "url": "https://images.pexels.com/photos/9665194/pexels-photo-9665194.jpeg",
+      "alt": "Dark shimmering geometric particles"
+    },
+    "chat_bg": {
+      "url": "https://images.unsplash.com/photo-1649861742672-20152f77c1f5?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODl8MHwxfHNlYXJjaHwzfHxkYXJrJTIwYWJzdHJhY3QlMjB0ZWNobm9sb2d5JTIwZ3JhZGllbnQlMjBiYWNrZ3JvdW5kfGVufDB8fHx8MTc4NDM1MjQ0N3ww&ixlib=rb-4.1.0&q=85",
+      "alt": "Abstract soft light leak gradient in mint and dark tones"
+    },
+    "paru_logo": {
+      "url": "https://images.unsplash.com/photo-1638864616270-64041b699a50?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2MzR8MHwxfHNlYXJjaHwxfHxtaW5pbWFsaXN0JTIwcHJlbWl1bSUyMEFJJTIwYXNzaXN0YW50JTIwbG9nbyUyMGljb24lMjBkYXJrfGVufDB8fHx8MTc4NDk2NDYyNXww&ixlib=rb-4.1.0&q=85",
+      "alt": "Minimal dark geometric AI assistant logo"
+    }
+  },
+  "haptics": {
+    "button_press": "light",
+    "send_message": "medium",
+    "mic_toggle": "heavy",
+    "status_change": "success"
+  },
+  "instructions_to_main_agent": [
+    "Strict rule: Never use blue, indigo, or purple. The entire identity relies on Obsidian (#050506) and Electric Jade/Cyber Mint (#00FFA3) for a sci-fi/HUD aesthetic.",
+    "For background images (`auth_bg`, `chat_bg`), you MUST overlay an `expo-linear-gradient` (vertical, transparent to 90% #050506 at the bottom) so text remains flawlessly readable.",
+    "The bottom input dock in Chat HUD must sit inside a KeyboardAvoidingView and use an `expo-blur` or `expo-glass-effect` view. The status indicator (e.g., 'SYSTEM ONLINE') should be a floating pill chip positioned right above the input container.",
+    "Use Phosphor icons consistently, outlined weight for default states, filled weight for active states.",
+    "Use Space Grotesk for metrics, status pills, and headers. Use Satoshi for chat body text.",
+    "Do not use generic chat tails for bubbles. AI bubbles are rounded glass panes, user bubbles are border-only panes."
+  ]
+}
