@@ -35,6 +35,7 @@ MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
 EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
 JWT_SECRET = os.environ["JWT_SECRET"]
+SERPER_API_KEY = os.environ.get("SERPER_API_KEY", "").strip()
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
 
@@ -82,6 +83,7 @@ class ChatOut(BaseModel):
     conversation_id: str
     reply: str
     tool_used: Optional[str] = None
+    sources: Optional[List[dict]] = None
 
 
 class ConversationOut(BaseModel):
@@ -263,6 +265,84 @@ def get_time(city: Optional[str] = None) -> str:
     return f"Current time (India): {now.strftime('%A, %B %d, %Y %I:%M %p IST')}"
 
 
+# ================= Web Search (Serper) =================
+# Triggers that indicate the user likely needs fresh / real-time information.
+SEARCH_TRIGGERS = [
+    r"\bnews\b", r"\blatest\b", r"\bbreaking\b", r"\bheadlines?\b", r"\btoday'?s?\b",
+    r"\bright now\b", r"\bcurrently\b", r"\brecent(ly)?\b", r"\bthis (week|month|year)\b",
+    r"\bas of\b", r"\bwhat happened\b", r"\bwho won\b", r"\bscore\b", r"\bresult of\b",
+    r"\bprice of\b", r"\bstock price\b", r"\bshare price\b", r"\bexchange rate\b",
+    r"\bhow much (is|does|are)\b", r"\bcrypto\b", r"\bbitcoin\b", r"\bethereum\b",
+    r"\bsensex\b", r"\bnifty\b", r"\bgold rate\b", r"\bpetrol price\b", r"\bfuel price\b",
+    r"\bwho is the current\b", r"\bcurrent (president|prime minister|pm|ceo|champion)\b",
+    r"\bschedule\b", r"\bfixtures?\b", r"\brelease date\b", r"\bwhen (is|will)\b.*\b(release|launch|match|game|election)\b",
+    r"\b20(2[4-9]|3\d)\b",  # years 2024-2039
+    r"\btrending\b", r"\bupdate on\b", r"\bstatus of\b",
+]
+SEARCH_TRIGGER_RE = re.compile("|".join(SEARCH_TRIGGERS), re.IGNORECASE)
+NEWS_HINT_RE = re.compile(r"\b(news|headlines?|breaking|what happened|latest.*(news|updates?))\b", re.IGNORECASE)
+
+
+def needs_web_search(text: str) -> bool:
+    return bool(SEARCH_TRIGGER_RE.search(text))
+
+
+async def serper_search(query: str, kind: str = "web", num: int = 6) -> Optional[dict]:
+    """Query Serper. Returns {context, sources} or None if unavailable."""
+    if not SERPER_API_KEY:
+        return None
+    endpoint = "https://google.serper.dev/search" if kind == "web" else "https://google.serper.dev/news"
+    payload = {"q": query, "gl": "in", "hl": "en", "num": num, "autocorrect": True}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.post(
+                endpoint,
+                headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
+                json=payload,
+            )
+        if r.status_code >= 400:
+            logger.warning("Serper %s error %s: %s", kind, r.status_code, r.text[:200])
+            return None
+        data = r.json()
+    except Exception as e:
+        logger.warning("Serper request failed: %s", e)
+        return None
+
+    sources = []
+    # Answer box / knowledge graph give a quick factual line
+    lead = ""
+    if kind == "web":
+        ab = data.get("answerBox") or {}
+        if ab.get("answer"):
+            lead = f"Answer box: {ab.get('answer')}\n"
+        elif ab.get("snippet"):
+            lead = f"Answer box: {ab.get('snippet')}\n"
+        kg = data.get("knowledgeGraph") or {}
+        if kg.get("description"):
+            lead += f"Knowledge: {kg.get('description')}\n"
+
+    key = "organic" if kind == "web" else "news"
+    items = data.get(key, []) or []
+    lines = []
+    for i, item in enumerate(items[:num]):
+        title = item.get("title", "")
+        snippet = item.get("snippet", "")
+        link = item.get("link", "")
+        if not title or not link:
+            continue
+        date = item.get("date", "")
+        source_name = item.get("source", "")
+        meta = f" ({source_name}, {date})" if (source_name or date) else ""
+        lines.append(f"[{len(sources)+1}] {title}{meta}\n{snippet}\nURL: {link}")
+        sources.append({"title": title, "link": link, "source": source_name or "", "date": date or ""})
+
+    if not lines and not lead:
+        return None
+    context = lead + "\n\n".join(lines)
+    return {"context": context, "sources": sources}
+
+
+
 # ================= Conversations & Memory =================
 async def get_or_create_conversation(user_id: str, conv_id: Optional[str], first_msg: str) -> dict:
     if conv_id:
@@ -412,6 +492,17 @@ async def chat(body: ChatIn, user=Depends(current_user)):
     tool_result = await detect_and_run_tool(body.message, user["id"])
     tool_name = tool_result["tool"] if tool_result else None
 
+    # Auto web search when the question likely needs fresh info and no other tool handled it
+    search_sources = None
+    search_context = None
+    if not tool_result and needs_web_search(body.message):
+        kind = "news" if NEWS_HINT_RE.search(body.message) else "web"
+        sr = await serper_search(body.message, kind=kind)
+        if sr:
+            search_context = sr["context"]
+            search_sources = sr["sources"]
+            tool_name = "websearch"
+
     memories = await get_user_memories(user["id"])
     system_prompt = build_system_prompt(memories, body.language)
 
@@ -437,16 +528,16 @@ async def chat(body: ChatIn, user=Depends(current_user)):
                 f"{body.message}\n\n[Tool `{tool_name}` result — use this to answer naturally, "
                 f"do not just repeat verbatim]: {tool_result['result']}"
             )
+        elif search_context:
+            user_text = (
+                f"{body.message}\n\n[LIVE WEB SEARCH RESULTS — use these to answer with up-to-date facts. "
+                f"Cite sources inline as [1], [2] matching the numbered results below. If the results don't "
+                f"contain the answer, say so honestly and answer from general knowledge without claiming you searched.]\n"
+                f"{search_context}"
+            )
 
-        # Feed prior history so multi-turn works even after restarts
-        # Send previous messages first (except current), then current
+        # Include compact recent history for multi-turn continuity
         prior = history[:-1]  # exclude the just-saved user msg
-        for m in prior[-10:]:
-            role_prefix = "User said" if m["role"] == "user" else "You replied"
-            # We add a compact context injection via system prompt tail instead:
-            pass
-
-        # Simpler: just send with fresh session id per turn but include compact history
         history_text = ""
         for m in prior[-10:]:
             history_text += f"\n{m['role'].upper()}: {m['content']}"
@@ -464,7 +555,7 @@ async def chat(body: ChatIn, user=Depends(current_user)):
             raise HTTPException(500, "AI service is unavailable right now. Please try again.")
 
     await save_message(conv["id"], user["id"], "assistant", reply)
-    return ChatOut(conversation_id=conv["id"], reply=reply, tool_used=tool_name)
+    return ChatOut(conversation_id=conv["id"], reply=reply, tool_used=tool_name, sources=search_sources)
 
 
 # ================= Conversations CRUD =================

@@ -36,6 +36,14 @@ Paru is an India-focused personal AI assistant mobile app (Expo React Native) th
 - Fuzzy matcher tolerates mis-hearings (hey paru / hey paaru / etc.).
 - Limitation: always-on background wake detection is unavailable on native Expo Go; Settings clearly states this and the toggle is disabled on unsupported devices. Mic permission requested only when needed.
 
+## Live Web Search — Serper (added)
+- Provider: Serper (google.serper.dev) `/search` + `/news`. Key stored server-side as `SERPER_API_KEY` (currently empty placeholder — user will add it).
+- Auto-detection: backend heuristic (`needs_web_search`) triggers on fresh-info intent (news, latest, prices, "today", years 2024+, current officials, scores, etc.). News-style queries use `/news`, else `/search`.
+- Results fed to Gemini as numbered context with instruction to cite `[1][2]` and to NOT claim it searched if results are empty.
+- Frontend: `SEARCHING` status pill + clickable source chips under the assistant bubble.
+- Graceful degradation: with no key, search is skipped and Paru answers from general knowledge without falsely claiming a search (verified).
+- TO ACTIVATE: get a key at serper.dev/api-key → set `SERPER_API_KEY` in backend/.env → restart backend.
+
 ## Env
 - `MONGO_URL`, `DB_NAME`, `EMERGENT_LLM_KEY`, `JWT_SECRET` (backend)
 - `EXPO_PUBLIC_BACKEND_URL` (frontend)

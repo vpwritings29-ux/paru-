@@ -4,7 +4,8 @@ const BASE = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 
 export type User = { id: string; email: string; name: string };
 export type Conversation = { id: string; title: string; updated_at: string };
-export type Message = { id: string; role: 'user' | 'assistant'; content: string; created_at: string };
+export type Source = { title: string; link: string; source?: string; date?: string };
+export type Message = { id: string; role: 'user' | 'assistant'; content: string; created_at: string; sources?: Source[] };
 export type Memory = { id: string; content: string; created_at: string };
 
 const TOKEN_KEY = 'paru_token';
@@ -70,7 +71,7 @@ export const api = {
     req<{ token: string; user: User }>('/auth/signin', { method: 'POST', body: JSON.stringify({ email, password }) }, false),
   me: () => req<User>('/auth/me'),
   chat: (message: string, conversation_id: string | null, language: string) =>
-    req<{ conversation_id: string; reply: string; tool_used: string | null }>('/chat', {
+    req<{ conversation_id: string; reply: string; tool_used: string | null; sources: Source[] | null }>('/chat', {
       method: 'POST',
       body: JSON.stringify({ message, conversation_id, language }),
     }),

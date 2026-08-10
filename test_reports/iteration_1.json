@@ -1,0 +1,31 @@
+{
+  "summary": "Frontend-only regression for the reported 'stuck in LISTENING' voice bug. Signed in as priya@example.com, mocked window.SpeechRecognition in the browser (headless has no mic), and validated the full voice state machine on the /chat screen. All 6 scenarios PASSED: (1) mic tap -> LISTENING -> fireFinal -> THINKING -> assistant reply -> SPEAKING -> SYSTEM ONLINE with user bubble 'what is 20 plus 5' visible; (2) no-speech (empty end) returns to SYSTEM ONLINE, not stuck; (3) 'not-allowed' error shows assistant message containing 'microphone access' and returns to SYSTEM ONLINE, chat input remains editable; (4) double-tap mic toggles LISTENING off (second tap returns to SYSTEM ONLINE); (5) text chat sends and returns to idle; (6) wake word (with mock installed pre-toggle) fires greeting 'Yes? I\\'m here.' -> starts LISTENING for command -> command 'what is 2 plus 3' -> THINKING -> SPEAKING -> back to idle (SAY HEY PARU pill because wake is enabled). Backend /api/chat sanity check returned a valid reply. No stuck-LISTENING states observed in any path. Non-blocking console warnings only: `shadow*` style props deprecated, `props.pointerEvents` deprecated, and `useNativeDriver` not supported on web (falls back to JS-based animation).",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": [
+      {"component": "Animated (chat.tsx pulseAnim)", "issue": "useNativeDriver:true triggers 'Animated: useNativeDriver is not supported' warning on web. Consider Platform.OS==='web' ? false : true. Reference: /app/frontend/app/chat.tsx:101-102"},
+      {"component": "shadow* style props", "issue": "Deprecated 'shadow*' style props warning (should migrate to boxShadow for web). Cosmetic only. Reference: /app/frontend/app/chat.tsx:765,772"},
+      {"component": "pointerEvents prop", "issue": "Deprecated 'props.pointerEvents' warning; use style.pointerEvents instead. Reference: /app/frontend/app/chat.tsx:525"}
+    ]
+  },
+  "test_report_links": ["/app/test_reports/iteration_1.json"],
+  "action_items": [
+    "Optional: silence web-only console deprecation warnings (shadow*, pointerEvents, useNativeDriver) — not blocking functionality."
+  ],
+  "critical_code_review_comments": [
+    "Voice state machine is robust: single-session guard (capturingRef + commandRecogRef), 12s safety timeout, settled flag in finish(), and full cleanup on unmount look correct.",
+    "sendingRef re-entrancy guard prevents double-sends from Enter + send button.",
+    "Recognition onerror always calls finish('') so listening never remains stuck.",
+    "Wake handler resets status to 'idle' before starting command capture, preventing state conflicts."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (sanity /api/chat only)", "frontend": "100% (6/6 voice scenarios)"},
+  "seed_data_creation": "None. Used existing test user priya@example.com.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Headless browser has no real mic. Install the SpeechRecognition mock via page.evaluate BEFORE toggling wake or clicking mic (see agent_to_agent_context_note in original review). The mock stores every new SR() into window.__cmd, so after enabling wake toggle the wake recognizer is window.__cmd (not window.__recog). Fire wake with: window.__cmd.onresult({resultIndex:0, results:[Object.assign([{transcript:'hey paru'}],{length:1})]}).",
+  "rca_of_issue": "Original bug (stuck in LISTENING) fixed by: (a) using browser SpeechRecognition on web with auto end-of-speech, (b) single-session guard via capturingRef + commandRecogRef, (c) 12s safety timeout that force-stops recognition, (d) unified finish() with settled flag ensuring exactly-one transition out of LISTENING, (e) onerror always finishes with '' to return to idle, (f) onend always finishes with current finalText (empty -> idle, non-empty -> sendMessage). Verified across final-speech, no-speech, error, and toggle paths."
+}

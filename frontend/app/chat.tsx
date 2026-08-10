@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View, Text, TextInput, Pressable, StyleSheet, KeyboardAvoidingView, Platform,
-  ScrollView, ActivityIndicator, FlatList, Modal, Animated, Easing,
+  ScrollView, ActivityIndicator, FlatList, Modal, Animated, Easing, Linking,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
@@ -10,7 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import {
   AudioModule, RecordingPresets, setAudioModeAsync,
-  useAudioRecorder, useAudioRecorderState, useAudioPlayer,
+  useAudioRecorder, useAudioRecorderState, useAudioPlayer, useAudioPlayerStatus,
 } from 'expo-audio';
 import {
   api, getToken, setToken, setUser, getUser, getLanguage, setLanguage,
@@ -26,7 +26,16 @@ const LANGS = [
   { code: 'te', label: 'తెలుగు' },
 ];
 
-type Status = 'idle' | 'listening' | 'thinking' | 'speaking';
+type Status = 'idle' | 'listening' | 'thinking' | 'speaking' | 'searching';
+
+const SEARCH_HINT = /\b(news|latest|breaking|headlines?|today'?s?|right now|currently|recent|this (week|month|year)|what happened|who won|score|price of|stock price|share price|exchange rate|how much (is|does|are)|crypto|bitcoin|ethereum|sensex|nifty|gold rate|petrol price|fuel price|current (president|prime minister|pm|ceo|champion)|release date|trending|update on|status of|20(2[4-9]|3\d))\b/i;
+
+function openLink(url: string) {
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') window.open(url, '_blank');
+    else Linking.openURL(url);
+  } catch {}
+}
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -52,7 +61,21 @@ export default function ChatScreen() {
   const recorderState = useAudioRecorderState(recorder);
   const [ttsUri, setTtsUri] = useState<string | null>(null);
   const player = useAudioPlayer(ttsUri ?? undefined);
+  const playerStatus = useAudioPlayerStatus(player);
   const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  // Voice capture (web SpeechRecognition) refs — used for the actual command
+  const commandRecogRef = useRef<any>(null);
+  const capturingRef = useRef(false);
+  const captureTimeoutRef = useRef<any>(null);
+  const nativeTimeoutRef = useRef<any>(null);
+  const sendingRef = useRef(false);
+
+  const getSR = () => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+    return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+  };
+  const mapLang = (l: string) => (l === 'hi' ? 'hi-IN' : l === 'te' ? 'te-IN' : 'en-IN');
 
   // Auth guard + load
   useEffect(() => {
@@ -86,13 +109,22 @@ export default function ChatScreen() {
   useEffect(() => {
     if (ttsUri && voiceOn) {
       try {
+        player.seekTo(0);
         player.play();
         setStatus('speaking');
-        const t = setTimeout(() => setStatus('idle'), 500);
-        return () => clearTimeout(t);
-      } catch {}
+      } catch { setStatus('idle'); }
+      // Safety fallback: never stay stuck in SPEAKING if the finish event doesn't fire
+      const t = setTimeout(() => setStatus(s => (s === 'speaking' ? 'idle' : s)), 30000);
+      return () => clearTimeout(t);
     }
   }, [ttsUri]);
+
+  // Return to IDLE when TTS playback actually finishes
+  useEffect(() => {
+    if (status === 'speaking' && playerStatus?.didJustFinish) {
+      setStatus('idle');
+    }
+  }, [playerStatus?.didJustFinish]);
 
   const loadConversations = async () => {
     try { setConversations(await api.listConversations()); } catch {}
@@ -127,18 +159,25 @@ export default function ChatScreen() {
 
   const sendMessage = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || status !== 'idle') return;
+    if (!trimmed) return;
+    // Re-entrancy guard: prevent overlapping sends (double-tap / Enter + button)
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     setInput('');
     const tempUserMsg: Message = { id: 'tmp-' + Date.now(), role: 'user', content: trimmed, created_at: new Date().toISOString() };
     setMessages(prev => [...prev, tempUserMsg]);
-    setStatus('thinking');
+    setStatus(SEARCH_HINT.test(trimmed) ? 'searching' : 'thinking');
     setToolChip(null);
     try {
       const res = await api.chat(trimmed, convId, language);
       setConvId(res.conversation_id);
-      const assistantMsg: Message = { id: 'r-' + Date.now(), role: 'assistant', content: res.reply, created_at: new Date().toISOString() };
+      const assistantMsg: Message = {
+        id: 'r-' + Date.now(), role: 'assistant', content: res.reply,
+        created_at: new Date().toISOString(),
+        sources: res.sources || undefined,
+      };
       setMessages(prev => [...prev, assistantMsg]);
-      if (res.tool_used) setToolChip(res.tool_used.toUpperCase());
+      if (res.tool_used) setToolChip(res.tool_used === 'websearch' ? 'WEB' : res.tool_used.toUpperCase());
       loadConversations();
       if (res.tool_used === 'memory') loadMemories();
       // TTS
@@ -154,6 +193,8 @@ export default function ChatScreen() {
     } catch (e: any) {
       setMessages(prev => [...prev, { id: 'e-' + Date.now(), role: 'assistant', content: 'Sorry, I ran into an error. Please try again.', created_at: new Date().toISOString() }]);
       setStatus('idle');
+    } finally {
+      sendingRef.current = false;
     }
   };
 
@@ -178,22 +219,105 @@ export default function ChatScreen() {
     }
   };
 
-  const startRecording = async () => {
-    const ok = await ensureMicPermission();
-    if (!ok) {
-      setMessages(prev => [...prev, { id: 'perm-' + Date.now(), role: 'assistant', content: 'I need microphone access to hear you. Please enable it in your settings.', created_at: new Date().toISOString() }]);
+  const showMicDeniedMessage = () => {
+    setMessages(prev => [...prev, {
+      id: 'perm-' + Date.now(), role: 'assistant',
+      content: 'I need microphone access to hear you. Please enable it in your browser/device settings — you can still type to me in the meantime.',
+      created_at: new Date().toISOString(),
+    }]);
+  };
+
+  // ---------- Web command capture (SpeechRecognition: auto end-of-speech) ----------
+  const clearCaptureTimers = () => {
+    if (captureTimeoutRef.current) { clearTimeout(captureTimeoutRef.current); captureTimeoutRef.current = null; }
+    if (nativeTimeoutRef.current) { clearTimeout(nativeTimeoutRef.current); nativeTimeoutRef.current = null; }
+  };
+
+  const startWebCommandCapture = () => {
+    const SR = getSR();
+    if (!SR) return;
+    // Single-session guard: never run two recognizers at once
+    if (capturingRef.current || commandRecogRef.current) return;
+
+    const recog = new SR();
+    recog.lang = mapLang(language);
+    recog.continuous = false;
+    recog.interimResults = true;
+    recog.maxAlternatives = 1;
+
+    let finalText = '';
+    let settled = false;
+
+    const finish = (text: string) => {
+      if (settled) return;
+      settled = true;
+      clearCaptureTimers();
+      capturingRef.current = false;
+      commandRecogRef.current = null;
+      const trimmed = text.trim();
+      if (trimmed) {
+        sendMessage(trimmed);         // -> PROCESSING (searching/thinking) -> SPEAKING -> IDLE
+      } else {
+        setStatus('idle');            // no speech -> back to IDLE, never stuck
+      }
+    };
+
+    recog.onresult = (e: any) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) finalText += r[0].transcript;
+      }
+    };
+    recog.onspeechend = () => { try { recog.stop(); } catch {} };
+    recog.onerror = (e: any) => {
+      const err = e?.error || 'unknown';
+      if (err === 'not-allowed' || err === 'service-not-allowed') showMicDeniedMessage();
+      // no-speech / aborted / network / audio-capture -> just return to idle
+      finish('');
+    };
+    recog.onend = () => { finish(finalText); };
+
+    commandRecogRef.current = recog;
+    capturingRef.current = true;
+    setStatus('listening');
+    try {
+      recog.start();
+    } catch {
+      // start() throws if a session is already active — reset safely
+      capturingRef.current = false;
+      commandRecogRef.current = null;
+      setStatus('idle');
       return;
     }
+    // Safety net: if nothing ends the session within 12s, stop it
+    captureTimeoutRef.current = setTimeout(() => { try { recog.stop(); } catch { finish(finalText); } }, 12000);
+  };
+
+  const stopWebCommandCapture = () => {
+    const recog = commandRecogRef.current;
+    if (recog) { try { recog.stop(); } catch {} }
+  };
+
+  // ---------- Native command capture (expo-audio + Whisper) with auto-stop ----------
+  const startNativeRecording = async () => {
+    if (recorderState.isRecording) return;
+    const ok = await ensureMicPermission();
+    if (!ok) { showMicDeniedMessage(); return; }
     try {
       setStatus('listening');
       await recorder.prepareToRecordAsync();
       recorder.record();
+      // Auto-stop after 15s so we never get stuck in LISTENING
+      clearCaptureTimers();
+      nativeTimeoutRef.current = setTimeout(() => { stopNativeAndSend(); }, 15000);
     } catch {
       setStatus('idle');
     }
   };
 
-  const stopRecordingAndSend = async () => {
+  const stopNativeAndSend = async () => {
+    clearCaptureTimers();
+    if (!recorderState.isRecording) { setStatus('idle'); return; }
     try {
       await recorder.stop();
       const uri = recorder.uri;
@@ -212,14 +336,28 @@ export default function ChatScreen() {
     }
   };
 
+  // ---------- Unified entry points ----------
+  const startVoiceCapture = async () => {
+    if (status === 'thinking' || status === 'searching' || status === 'speaking') return;
+    if (capturingRef.current || recorderState.isRecording) return;
+    if (getSR()) return startWebCommandCapture();
+    return startNativeRecording();
+  };
+
+  const stopVoiceCapture = async () => {
+    if (getSR()) return stopWebCommandCapture();
+    return stopNativeAndSend();
+  };
+
   const toggleMic = async () => {
-    if (recorderState.isRecording) return stopRecordingAndSend();
-    return startRecording();
+    const listeningNow = capturingRef.current || recorderState.isRecording;
+    if (listeningNow) return stopVoiceCapture();
+    return startVoiceCapture();
   };
 
   // ---- Wake word: "Hey Paru" ----
   const handleWake = useCallback(async () => {
-    if (status !== 'idle' || recorderState.isRecording) return;
+    if (status !== 'idle' || capturingRef.current || recorderState.isRecording) return;
     setWakeActivated(true);
     const greet = "Yes? I'm here.";
     setMessages(prev => [...prev, { id: 'wake-' + Date.now(), role: 'assistant', content: greet, created_at: new Date().toISOString() }]);
@@ -237,13 +375,27 @@ export default function ChatScreen() {
     // After acknowledging, begin listening for the actual command
     setTimeout(async () => {
       setWakeActivated(false);
-      await startRecording();
+      setStatus('idle');            // reset from greeting 'speaking' so capture can start cleanly
+      await startVoiceCapture();
     }, greetMs);
-  }, [status, voiceOn, recorderState.isRecording]);
+  }, [status, voiceOn, recorderState.isRecording, language]);
 
-  // Pause wake detection while Paru is busy (listening/thinking/speaking), drawer open, or off chat screen
-  const wakePaused = status !== 'idle' || recorderState.isRecording || drawerOpen || screen !== 'chat' || wakeActivated;
+  // Pause wake detection while Paru is busy, drawer open, off chat screen, or capturing a command
+  const wakePaused = status !== 'idle' || recorderState.isRecording || capturingRef.current || drawerOpen || screen !== 'chat' || wakeActivated;
   const wake = useWakeWord(wakeOn, handleWake, wakePaused);
+
+  // Cleanup on unmount: stop recognizer, recorder, timers
+  useEffect(() => {
+    return () => {
+      clearCaptureTimers();
+      const recog = commandRecogRef.current;
+      if (recog) { try { recog.onresult = null; recog.onend = null; recog.onerror = null; recog.abort(); } catch {} }
+      commandRecogRef.current = null;
+      capturingRef.current = false;
+      try { if (recorderState.isRecording) recorder.stop(); } catch {}
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
 
   const stopSpeaking = () => {
@@ -259,6 +411,7 @@ export default function ChatScreen() {
 
   const statusLabel = () => {
     if (status === 'listening') return 'LISTENING';
+    if (status === 'searching') return 'SEARCHING';
     if (status === 'thinking') return 'THINKING';
     if (status === 'speaking') return 'SPEAKING';
     if (wakeOn && wake.supported && wake.listening) return 'SAY “HEY PARU”';
@@ -269,6 +422,7 @@ export default function ChatScreen() {
     ? (wakeOn && wake.supported && wake.listening ? '#00FFA3' : theme.color.brand)
     : status === 'listening' ? '#FF453A'
     : status === 'thinking' ? theme.color.warning
+    : status === 'searching' ? '#4FC3F7'
     : theme.color.brand;
 
   useEffect(() => {
@@ -335,13 +489,33 @@ export default function ChatScreen() {
                   key={m.id}
                   style={[styles.bubbleRow, m.role === 'user' ? styles.rowRight : styles.rowLeft]}
                 >
-                  <View style={[
-                    styles.bubble,
-                    m.role === 'user' ? styles.userBubble : styles.aiBubble,
-                  ]}>
-                    <Text style={m.role === 'user' ? styles.userText : styles.aiText} testID={`msg-${m.role}`}>
-                      {m.content}
-                    </Text>
+                  <View style={{ maxWidth: '85%' }}>
+                    <View style={[
+                      styles.bubble,
+                      m.role === 'user' ? styles.userBubble : styles.aiBubble,
+                    ]}>
+                      <Text style={m.role === 'user' ? styles.userText : styles.aiText} testID={`msg-${m.role}`}>
+                        {m.content}
+                      </Text>
+                    </View>
+                    {m.role === 'assistant' && m.sources && m.sources.length > 0 && (
+                      <View style={styles.sourcesWrap} testID="sources-list">
+                        <Text style={styles.sourcesLabel}>SOURCES</Text>
+                        {m.sources.slice(0, 5).map((s, i) => (
+                          <Pressable
+                            key={s.link + i}
+                            style={styles.sourceChip}
+                            onPress={() => openLink(s.link)}
+                            testID={`source-${i}`}
+                          >
+                            <Ionicons name="link-outline" size={12} color={theme.color.brand} />
+                            <Text style={styles.sourceText} numberOfLines={1}>
+                              [{i + 1}] {s.source || s.title}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    )}
                   </View>
                 </View>
               ))}
@@ -381,13 +555,13 @@ export default function ChatScreen() {
               <Pressable
                 testID="mic-button"
                 onPress={toggleMic}
-                style={[styles.micBtn, recorderState.isRecording && styles.micActive]}
-                disabled={status === 'thinking' || status === 'speaking'}
+                style={[styles.micBtn, status === 'listening' && styles.micActive]}
+                disabled={status === 'thinking' || status === 'searching' || status === 'speaking'}
               >
                 <Ionicons
-                  name={recorderState.isRecording ? 'stop' : 'mic'}
+                  name={status === 'listening' ? 'stop' : 'mic'}
                   size={22}
-                  color={recorderState.isRecording ? '#fff' : theme.color.brand}
+                  color={status === 'listening' ? '#fff' : theme.color.brand}
                 />
               </Pressable>
               <Pressable
@@ -604,11 +778,19 @@ const styles = StyleSheet.create({
   bubbleRow: { marginVertical: 4, flexDirection: 'row' },
   rowLeft: { justifyContent: 'flex-start' },
   rowRight: { justifyContent: 'flex-end' },
-  bubble: { maxWidth: '85%', borderRadius: theme.radius.lg, paddingVertical: 10, paddingHorizontal: 14 },
+  bubble: { borderRadius: theme.radius.lg, paddingVertical: 10, paddingHorizontal: 14 },
   aiBubble: { backgroundColor: 'rgba(18,18,20,0.9)', borderWidth: 1, borderColor: theme.color.border, borderTopLeftRadius: 4 },
   userBubble: { backgroundColor: 'transparent', borderWidth: 1, borderColor: theme.color.borderStrong, borderTopRightRadius: 4 },
   aiText: { color: theme.color.onSurface, fontSize: 15, lineHeight: 21 },
   userText: { color: theme.color.onSurface, fontSize: 15, lineHeight: 21 },
+  sourcesWrap: { marginTop: 6, gap: 4, paddingLeft: 2 },
+  sourcesLabel: { color: theme.color.onSurfaceTertiary, fontSize: 9, letterSpacing: 1.5, fontWeight: '700', marginBottom: 2 },
+  sourceChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    backgroundColor: 'rgba(0,255,163,0.06)', borderWidth: 1, borderColor: theme.color.brandTertiary,
+    borderRadius: theme.radius.sm, paddingHorizontal: 8, paddingVertical: 5,
+  },
+  sourceText: { color: theme.color.onSurfaceSecondary, fontSize: 11, flex: 1 },
 
   statusWrap: { position: 'absolute', bottom: 92, left: 0, right: 0, alignItems: 'center' },
   statusPill: {
